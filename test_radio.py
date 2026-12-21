@@ -71,3 +71,21 @@ class LogTests(unittest.TestCase):
             request("/missing?secret=hidden")
         self.assertEqual(len(logs.output), 1)
         self.assertNotIn("hidden", logs.output[0])
+
+class SpeakerTests(unittest.TestCase):
+    def test_select_matching_sink_only(self):
+        from unittest.mock import patch
+        from echo_sink import connect_sink
+        with patch("echo_sink.subprocess.run") as run:
+            run.return_value.stdout = "1 alsa_output.fake\n2 bluez_output.AA_BB_CC_DD_EE_FF.3 PipeWire SUSPENDED"
+            self.assertIsNone(connect_sink("AA:BB:CC:DD:EE:00", lambda: False))
+            self.assertEqual(connect_sink("aa:bb:cc:dd:ee:ff", lambda: True),
+                             "bluez_output.AA_BB_CC_DD_EE_FF.3")
+            self.assertEqual(run.call_count, 2)
+
+    def test_reconnect(self):
+        from unittest.mock import patch
+        from echo_sink import connect_sink
+        with patch("echo_sink.find_sink", side_effect=[None, "speaker"]), patch("echo_sink.subprocess.run") as run:
+            self.assertEqual(connect_sink("AA:BB:CC:DD:EE:FF", lambda: True), "speaker")
+            self.assertEqual(run.call_args.args[0], ["bluetoothctl", "connect", "AA:BB:CC:DD:EE:FF"])

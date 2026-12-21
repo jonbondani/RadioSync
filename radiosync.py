@@ -130,8 +130,15 @@ def pick(buf, delay, now):
     return buf[-delay-4][1], "En reproducción"
 
 
+def playing():
+    with LOCK:
+        return state["playing"]
+
+
 def output():
     from array import array
+    from echo_sink import connect_sink, find_sink
+    address = os.getenv("BT_MAC")
     while True:
         with LOCK:
             run = state["playing"]
@@ -141,7 +148,21 @@ def output():
         cmd = ["aplay", "-q", "-D", os.getenv("AUDIO_DEVICE", "default"),
                "-t", "raw", "-f", "S16_LE", "-c", "1", "-r", "24000", "-B", "200000"]
         try:
-            with subprocess.Popen(cmd, stdin=subprocess.PIPE, bufsize=0) as proc:
+            env = os.environ.copy()
+            if address:
+                with LOCK:
+                    if not state["playing"]:
+                        continue
+                    state["status"] = "Conectando BT"
+                sink = connect_sink(address, playing)
+                if not playing():
+                    continue
+                if not sink:
+                    raise OSError("Altavoz Bluetooth no disponible")
+                env.update(PULSE_SINK=sink)
+                LOG.info("Salida Bluetooth · %s", sink)
+                check_at = time.monotonic() + 5
+            with subprocess.Popen(cmd, stdin=subprocess.PIPE, bufsize=0, env=env) as proc:
                 last = None
                 reported = None
                 while True:
@@ -168,6 +189,11 @@ def output():
                                 if len(buf) > delay + offset and buf[-delay-offset-1][1] is block:
                                     last = (buf[-delay-offset-1][0], delay, state["station"])
                                     break
+                    if address and time.monotonic() >= check_at:
+                        if find_sink(address) != sink:
+                            proc.terminate()
+                            raise OSError("Salida Bluetooth desconectada")
+                        check_at = time.monotonic() + 5
                     if block is None:
                         raw = bytes(SIZE)
                     else:
@@ -179,10 +205,20 @@ def output():
                         LOG.info("%s · %s · Retardo %s · Búfer %s",
                                  NAMES[event[0]], event[1], seconds(delay), seconds(available))
                         reported = event
-        except OSError as exc:
+        except (OSError, subprocess.SubprocessError, ValueError) as exc:
             LOG.error("Error de salida de audio · %s", exc)
             with LOCK:
-                state.update(playing=False, status="Revisar salida ALSA")
+                if not state["playing"]:
+                    continue
+                if not address:
+                    state.update(playing=False, status="Revisar salida ALSA")
+                    continue
+                state["status"] = "Reintento BT"
+            LOG.warning("Se reintentará en 15 s si sigue activa la reproducción")
+            for _ in range(150):
+                if not playing():
+                    break
+                time.sleep(.1)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -248,7 +284,7 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.DEBUG if os.getenv("RADIOSYNC_DEBUG") == "1" else logging.INFO,
                         format="%(asctime)s · %(levelname)s · %(message)s", datefmt="%H:%M:%S")
     LOG.info("RadioSync · http://%s:%d · Salida configurada %s",
-             *server.server_address, os.getenv("PULSE_SINK") or os.getenv("AUDIO_DEVICE", "default"))
+             *server.server_address, "Bluetooth automático" if os.getenv("BT_MAC") else os.getenv("PULSE_SINK") or os.getenv("AUDIO_DEVICE", "default"))
     for i in range(len(SOURCES)):
         threading.Thread(target=receive, args=(i,), daemon=True).start()
     threading.Thread(target=output, daemon=True).start()

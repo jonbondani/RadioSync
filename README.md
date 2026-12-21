@@ -25,7 +25,7 @@ AUDIO_DEVICE selecciona un dispositivo de aplay -L. Para un Echo Dot hace falta 
 
 ## Servicio opcional
 
-Solo tras validar el funcionamiento en primer plano, crea un usuario de sistema radiosync sin inicio de sesión y copia radiosync.py e index.html a /opt/radiosync con permisos de lectura. Copia radiosync.service a /etc/systemd/system y establece BIND y AUDIO_DEVICE en /etc/radiosync.env, una variable por línea. Ejecuta sudo systemctl daemon-reload y sudo systemctl start radiosync. Comprueba journalctl -u radiosync y el consumo de recursos antes de habilitar el arranque. Para detenerlo usa sudo systemctl disable --now radiosync.
+Solo tras validar el funcionamiento en primer plano, crea un usuario de sistema radiosync sin inicio de sesión y copia radiosync.py, echo_sink.py e index.html a /opt/radiosync con permisos de lectura. Copia radiosync.service a /etc/systemd/system y establece BIND y AUDIO_DEVICE en /etc/radiosync.env, una variable por línea. Ejecuta sudo systemctl daemon-reload y sudo systemctl start radiosync. Comprueba journalctl -u radiosync y el consumo de recursos antes de habilitar el arranque. Para detenerlo usa sudo systemctl disable --now radiosync.
 
 ## Alcance
 
@@ -42,3 +42,9 @@ Ejecuta `python3 radiosync.py --check` para decodificar cinco segundos de cada e
 ## Registro de actividad
 
 El registro muestra la hora de la Raspberry, el destino configurado, la recepción de cada fuente, las órdenes que cambian el estado y las transiciones de reproducción. El retardo es el ajuste solicitado, no una medición de la latencia Bluetooth. El búfer indica audio acumulado. Las aperturas del panel y las órdenes incluyen la IP local del mando. Los errores HTTP siguen visibles. Para incluir también las consultas periódicas, arranca con `RADIOSYNC_DEBUG=1`.
+
+## Alternativa para PipeWire y un altavoz Bluetooth ya vinculado
+
+Usa solo una unidad. Con el repositorio en ~/RadioSync, instala systemd/user/radiosync.service en ~/.config/systemd/user/ y crea ~/.config/radiosync.env con BIND=IP_LOCAL y BT_MAC=MAC_DEL_ALTAVOZ en líneas distintas. Ejecuta systemctl --user daemon-reload y systemctl --user enable --now radiosync.service. Requiere pactl, bluetoothctl, PipeWire y WirePlumber en la sesión. Para iniciar los servicios de usuario al arrancar y mantenerlos tras cerrar sesión, usa sudo loginctl enable-linger "$USER". Esta opción afecta a todo el usuario. Comprueba el acceso Bluetooth tras cerrar sesión y al arrancar, pues depende de los permisos de la sesión de audio.
+
+Consulta journalctl --user -u radiosync.service -f. Al arrancar queda en pausa y recibe ambas emisoras. Solo intenta conectar el altavoz al solicitar reproducción. Al perder la salida busca de nuevo su nombre mediante la dirección Bluetooth. Pausar interrumpe los reintentos, sin desconectar el altavoz. Para desactivar RadioSync usa systemctl --user disable --now radiosync.service.

@@ -1,0 +1,18 @@
+[Unit]
+Description=RadioSync con PipeWire
+Wants=pipewire.service pipewire-pulse.service wireplumber.service
+After=pipewire.service pipewire-pulse.service wireplumber.service
+
+[Service]
+WorkingDirectory=%h/RadioSync
+Environment=AUDIO_DEVICE=pulse
+EnvironmentFile=%h/.config/radiosync.env
+ExecStart=/usr/bin/python3 -Bu %h/RadioSync/radiosync.py
+Restart=on-failure
+RestartSec=15
+TimeoutStopSec=10
+Nice=5
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target
