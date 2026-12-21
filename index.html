@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RadioSync · Mando</title>
+<style>
+body{margin:0;background:#090e13;display:grid;place-items:center;min-height:100svh}
+main{width:min(100%,460px)}svg{display:block;width:100%;user-select:none;touch-action:manipulation}
+[role=button]{cursor:pointer;outline:none}
+[role=button]:focus-visible rect:first-child,[role=button]:hover rect:first-child{stroke:white}
+[role=button]:active{opacity:.68}
+</style>
+<main id="panel"></main>
+<script>
+const demo=location.protocol==='file:' || location.search==='?demo'
+const channels=['DAZN LaLiga','M+ LaLiga','Champions','La 1','Otro canal']
+const stations=['Onda Cero','Cadena SER']
+const mint='#58efba', ink='#0b1319', white='#f4f7fa',muted='#a3afbf', card='#161f29',edge='#2b3846'
+let channel=0,station=0,playing=false,delay=demo?324:0,volume=75,screen='home',start=null,auto=true
+let status=demo?'Tonos de prueba':'Conectando…',available=[0,0],message='',profiles={},timer,ctx,gain,beat
+const key=()=>channel+'-'+station
+const storage='rs-v1-'+demo
+try{profiles=JSON.parse(localStorage.getItem(storage))||{}}catch{}
+const preset=()=>profiles[key()]??(demo?[324,287,412,375,248,211,183,146,0,0][channel*2+station]:0)
+delay=preset()
+const fmt=d=>(d/10).toFixed(1).replace('.',',')
+const box=(x,y,w,h,fill=card,r=16,stroke='none')=>`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${r}" fill="${fill}" stroke="${stroke}"/>`
+const txt=(x,y,s,size=14,color=white,weight=500,anchor='start')=>`<text x="${x}" y="${y}" fill="${color}" font-size="${size}" font-weight="${weight}" text-anchor="${anchor}">${s}</text>`
+const mid=(y,s,size,c,w)=>txt(204,y,s,size,c,w,'middle')
+const path=(d,c=white,w=2)=>`<path d="${d}" stroke="${c}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" fill="none"/>`
+const circle=(x,y,r,c)=>`<circle cx="${x}" cy="${y}" r="${r}" fill="${c}"/>`
+const btn=(id,label,art)=>`<g role="button" aria-label="${label}" tabindex="0" data-id="${id}">${art}</g>`
+const full=(id,y,label,primary=false)=>btn(id,label,box(20,y,368,52,primary?mint:card,15)+mid(y+32,label,16,primary?ink:white,700))
+function render(){
+ let s=box(0,0,408,818,'#0d141c',0)
+ ;[10,22,32,18,10].forEach((h,i)=>s+=box(22+i*6,39-h/2,4,h,mint,2))
+ s+=txt(63,47,'RadioSync',23,white,750)+box(290,24,98,29,'#202b36',14)+circle(306,38,3.5,demo?'#ffbf6b':mint)+txt(317,43,demo?'DEMO':'LOCAL',12,white,700)
+ if(screen==='home'){
+ s+=btn('channels','Seleccionar canal',box(20,77,368,66)+path('M39 101h24v16H39z M46 122h10',muted)+txt(79,103,'CANAL DE TV',10,muted,700)+txt(79,126,channels[channel],18,white,700)+path('M350 107l6 6 6-6',muted))
+ stations.forEach((name,i)=>{
+ const x=20+189*i,on=station===i,c=i?'#76c9ff':mint
+ s+=btn('s'+i,name,box(x,158,179,80,on?'#15332f':card,16,on?mint:edge)+txt(x+15,189,name,17,on?mint:white,700)+txt(x+15,216,i?'Carrusel Deportivo':'Radioestadio',13,muted)+circle(x+154,183,8,on?mint:edge)+(on?path(`M${x+150} 183l3 3 5-6`,ink,1.7):''))
+ })
+ s+=box(20,254,368,303,'#141e28',22)+txt(39,286,'RETARDO DE RADIO',11,muted,700)
+ s+=btn('mode','Cambiar modo',box(244,265,126,32,'#22313d',16)+txt(307,285,auto?'Perfil auto.':'Manual',13,auto?mint:white,600,'middle'))
+ s+=mid(368,fmt(delay),72,white,700)+mid(392,'segundos',14,muted)
+ for(let i=-38;i<=38;i++){
+ let h=4+Math.abs(Math.sin(i*.37+delay*.01)*Math.cos(i*.097)*31)+Math.abs(Math.sin(i*12.7))*13
+ s+=box(203+i*4.25,436-h/2,2.4,h,i<0?mint:'#435568',1.2)
+ }
+ s+=box(203,405,2,62,white,1)+circle(204,406,3,white)
+ ;[-100,-10,-1,1,10,100].forEach((v,i)=>{
+ let x=34+i*57,l=(v<0?'−':'+')+String(Math.abs(v)/10).replace('.',',')
+ s+=btn('d'+v,l+' segundos',box(x,483,53,51,'#22303e',12)+txt(x+26.5,514,l,15,white,650,'middle'))
+ })
+ s+=full('sync',574,'Calibrar en dos pasos',true)
+ s+=btn('reset','Volver al directo',box(20,639,179,46)+txt(109,668,'Volver al directo',14,white,600,'middle'))
+ s+=btn('save','Guardar perfil',box(209,639,179,46)+txt(298,668,'Guardar perfil',14,white,600,'middle'))
+ s+=box(20,702,368,76,'#1c2733',18)
+ s+=btn('play',playing?'Pausar':'Reproducir',circle(57,740,23,mint)+(playing?box(50,731,5,18,ink,1)+box(59,731,5,18,ink,1):'<path d="M51 730L67 740L51 750Z" fill="#0b1319"/>'))
+ s+=txt(93,737,demo?'Audio de prueba':'Audio de la Pi',15,white,700)+txt(93,757,demo?(playing?'Tonos activos':'En pausa'):status,12,muted)
+ s+=btn('less','Bajar volumen',box(252,720,39,40,'#283746',12)+txt(271,747,'−',22,white,500,'middle'))+txt(312,745,volume+'%',12,white,600,'middle')+btn('more','Subir volumen',box(334,720,39,40,'#283746',12)+txt(353,747,'+',21,white,500,'middle'))
+ s+=mid(802,message||(demo?'Demo local · Sin conexión a la Raspberry':'Audio acumulado · '+fmt(available[station])+' s'),12,message?mint:muted)
+ }else if(screen==='channels'){
+ s+=txt(23,118,'Canal de televisión',26,white,700)+txt(23,149,'Elige el perfil de retardo para esta emisión.',15,muted)
+ channels.forEach((c,i)=>s+=btn('c'+i,c,box(20,185+i*77,368,65)+txt(40,225+i*77,c,18,i===channel?mint:white,650)+circle(355,217+i*77,7,i===channel?mint:edge)))
+ s+=full('back',637,'Cancelar')
+ }else{
+ const first=start===null
+ s+=txt(23,110,'CALIBRACIÓN   /   '+(first?'01':'02')+' DE 02',12,mint,700)+box(22,128,364,4,edge,2)+box(22,128,first?179:364,4,mint,2)
+ s+=txt(22,190,first?'Escucha la radio':'Mira la televisión',28,white,700)+txt(22,224,stations[station]+'   ·   '+channels[channel],16,muted)
+ s+=circle(204,367,103,'#122a29')+circle(204,367,77,'#183b34')+circle(204,367,51,'#225447')
+ if(first)[14,30,51,24,38,18,9].forEach((h,i)=>s+=box(174+i*9,367-h/2,5,h,mint,3))
+ else s+=path('M172 343h64v43h-64z M189 395h30',mint,4)
+ s+=mid(516,first?'Pulsa al oír una jugada clara,':'Pulsa cuando veas en pantalla',17,white,600)+mid(541,first?'por ejemplo, el pitido inicial.':'la misma jugada que has oído.',17,white,600)
+ s+=mid(582,demo?'Demo · Puedes simular ambos momentos.':'El ajuste se suma al retardo actual.',14,muted)
+ s+=full('mark',630,first?'Lo he oído':'Lo he visto',true)+full('back',696,'Cancelar')
+ }
+ return `<svg xmlns="http://www.w3.org/2000/svg" width="408" height="818" viewBox="0 0 408 818" style="height:auto;width:100%" font-family="Helvetica Neue,Arial,sans-serif">${s}</svg>`
+}
+const panel=document.getElementById('panel')
+function draw(){
+ const focus=document.activeElement?.dataset?.id
+ panel.innerHTML=render()
+ if(focus)panel.querySelector('[data-id="'+focus+'"]')?.focus({preventScroll:true})
+}
+function notify(text){
+ message=text
+ clearTimeout(timer)
+ timer=setTimeout(()=>{message='';draw()},3500)
+}
+function testSound(){
+ if(!playing){clearInterval(beat);if(ctx)ctx.suspend();return}
+ ctx??=new AudioContext()
+ ctx.resume()
+ if(gain)gain.disconnect()
+ clearInterval(beat)
+ gain=ctx.createGain()
+ gain.gain.value=volume/100*.08
+ gain.connect(ctx.destination)
+ function pulse(){
+  const o=ctx.createOscillator(),t=ctx.currentTime+.04
+  o.frequency.value=station?550:440
+  o.connect(gain);o.start(t);o.stop(t+.075)
+  const echo=ctx.createOscillator()
+  echo.frequency.value=station?825:660
+  echo.connect(gain);echo.start(t+delay/10);echo.stop(t+delay/10+.09)
+ }
+ pulse();beat=setInterval(pulse,Math.max(5000,delay*100+1000))
+}
+let queue=Promise.resolve(),revision=0
+function remote(write){
+ const id=++revision
+ const body=JSON.stringify({station,delay,volume,playing})
+ queue=queue.then(async()=>{
+  const r=await fetch('/state',write?{method:'POST',headers:{'Content-Type':'application/json'},body,signal:AbortSignal.timeout(4000)}:{signal:AbortSignal.timeout(4000)})
+  if(!r.ok)throw Error()
+  const data=await r.json()
+  if(id!==revision)return
+  ;({station,delay,playing,volume,status,available}=data)
+  draw()
+ }).catch(()=>{status='Sin conexión';draw()})
+}
+function act(id){
+ let change=true
+ if(id==='channels'){screen='channels';change=false}
+ else if(id==='sync'){screen='sync';start=null;change=false}
+ else if(id==='back'){start=null;screen='home';change=false}
+ else if(id==='mark'){
+  if(start===null){start=performance.now();change=false}
+  else{
+   const next=delay+Math.round((performance.now()-start)/100)
+   delay=Math.min(3000,next);auto=false;start=null;screen='home'
+   notify(next>3000?'Límite de 300 s':'Retardo aplicado · Guarda el perfil si encaja')
+  }
+ }else if(id==='mode'){auto=!auto;if(auto)delay=preset()}
+ else if(id==='play')playing=!playing
+ else if(id==='reset'){delay=0;auto=false}
+ else if(id==='save'){
+  profiles[key()]=delay;auto=true;change=false
+  try{localStorage.setItem(storage,JSON.stringify(profiles));notify('Perfil guardado en este dispositivo')}
+  catch{notify('Solo disponible durante esta sesión')}
+ }else if(id==='less'||id==='more')volume=Math.max(0,Math.min(100,volume+(id==='more'?5:-5)))
+ else if(/^d-?\d+$/.test(id)){auto=false;delay=Math.max(0,Math.min(3000,delay+Number(id.slice(1))))}
+ else if(/^[sc]\d$/.test(id)){
+  if(id[0]==='s')station=Number(id[1]);else channel=Number(id[1])
+  screen='home'
+  if(auto)delay=preset()
+ }else return
+ if(change){if(demo)testSound();else remote(true)}
+ draw()
+}
+panel.onclick=e=>{const b=e.target.closest('[data-id]');if(b)act(b.dataset.id)}
+panel.onkeydown=e=>{if(['Enter',' '].includes(e.key)&&e.target.dataset.id){e.preventDefault();act(e.target.dataset.id)}}
+draw()
+if(!demo){remote(false);setInterval(()=>remote(false),2000)}
+</script></html>

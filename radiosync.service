@@ -1,0 +1,22 @@
+[Unit]
+Description=RadioSync
+After=network-online.target sound.target
+Wants=network-online.target
+
+[Service]
+User=radiosync
+SupplementaryGroups=audio
+WorkingDirectory=/opt/radiosync
+EnvironmentFile=-/etc/radiosync.env
+ExecStart=/usr/bin/python3 -B /opt/radiosync/radiosync.py
+Restart=on-failure
+RestartSec=10
+MemoryMax=220M
+Nice=10
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
