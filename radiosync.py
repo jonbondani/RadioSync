@@ -5,12 +5,16 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import threading
 import time
 
 SOURCES = [
-    os.getenv("ONDA_URL", "https://livefastly-webs.ondacero.es/ondacero/audio/master.m3u8"),
-    os.getenv("SER_URL", "https://playerservices.streamtheworld.com/api/livestream-redirect/CADENASER.mp3"),
+    [os.environ["ONDA_URL"]] if os.getenv("ONDA_URL") else [
+        "https://atres-live.ondacero.es/live/ondacero/bitrate_1.m3u8",
+        "https://livefastly-webs.ondacero.es/ondacero/audio/master.m3u8",
+    ],
+    [os.getenv("SER_URL", "https://playerservices.streamtheworld.com/api/livestream-redirect/CADENASER.mp3")],
 ]
 # Mono 24 kHz, signed 16-bit. One block per tenth of a second.
 SIZE = 4800
@@ -29,12 +33,46 @@ def validate(data):
     return data
 
 
+def decoder(url, check=False):
+    return ["ffmpeg", "-nostdin", "-loglevel", "error", "-rw_timeout", "12000000",
+            "-re", "-i", url, "-vn", "-ac", "1", "-ar", "24000",
+            *(["-t", "5"] if check else []), "-f", "s16le", "pipe:1"]
+
+
+def check_sources():
+    failed = False
+    for name, urls in zip(("Onda Cero", "Cadena SER"), SOURCES):
+        for number, url in enumerate(urls, 1):
+            print(f"{name} · fuente {number}", flush=True)
+            try:
+                result = subprocess.run(decoder(url, True), capture_output=True, timeout=30)
+            except subprocess.TimeoutExpired:
+                print("Tiempo agotado")
+                continue
+            if result.returncode == 0 and len(result.stdout) >= 49 * SIZE:
+                print(f"OK · {len(result.stdout)/(10*SIZE):.2f} s de audio")
+                break
+            print("Error HTTP 503" if b"503" in result.stderr else "Sin audio suficiente")
+        else:
+            failed = True
+    return int(failed)
+
+
+def retry(failures, count):
+    # Try all mirrors before backing off. Keep the two stations independent.
+    if failures % count:
+        return 1
+    return min(120, 5 * 2 ** min(5, failures // count - 1))
+
+
 def receive(index):
     buf = buffers[index]
+    urls = SOURCES[index]
+    failures = 0
+    source = 0
     while True:
-        cmd = ["ffmpeg", "-nostdin", "-loglevel", "error", "-rw_timeout", "12000000",
-               "-re", "-i", SOURCES[index], "-vn", "-ac", "1", "-ar", "24000",
-               "-f", "s16le", "pipe:1"]
+        cmd = decoder(urls[source])
+        blocks = 0
         with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
             try:
                 while True:
@@ -42,12 +80,20 @@ def receive(index):
                     if len(block) != SIZE:
                         break
                     with LOCK:
+                        blocks += 1
                         buf.append((time.monotonic(), block))
             finally:
                 proc.kill()
                 with LOCK:
                     buf.clear()
-        time.sleep(3)
+        if blocks >= 100:
+            failures = 0
+        else:
+            source = (source + 1) % len(urls)
+        failures += 1
+        wait = retry(failures, len(urls))
+        print(f"Emisora {index+1}: reintento en {wait} s, fuente {source+1}", flush=True)
+        time.sleep(wait)
 
 
 def pick(buf, delay, now):
@@ -144,6 +190,8 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     import shutil
+    if sys.argv[1:] == ["--check"]:
+        sys.exit(check_sources())
     if not all(shutil.which(x) for x in ("ffmpeg", "aplay")):
         raise SystemExit("Instala ffmpeg y alsa-utils")
     server = ThreadingHTTPServer((os.getenv("BIND", "127.0.0.1"), 8787), Handler)

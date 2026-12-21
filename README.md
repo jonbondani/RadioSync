@@ -34,3 +34,7 @@ El canal de TV identifica un perfil manualmente seleccionado. No se conecta a Ma
 ## Mando y calibración en modo demo
 
 <img src="docs/RadioSync.png" width="340" alt="Mando RadioSync"> <img src="docs/Calibracion.png" width="340" alt="Segundo paso de calibración">
+
+## Comprobar emisoras
+
+Ejecuta `python3 radiosync.py --check` para decodificar cinco segundos de cada emisora sin abrir puertos ni reproducir sonido. Se prueba una segunda dirección de Onda Cero si falla la primera. ONDA_URL sustituye ambas cuando se configura. El servidor espera hasta dos minutos entre rondas fallidas. Cambiar de fuente puede modificar la latencia y requerir otra calibración.
