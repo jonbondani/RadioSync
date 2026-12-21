@@ -43,3 +43,31 @@ class AudioTests(unittest.TestCase):
             self.assertEqual(rs.check_sources(), 0)
             self.assertEqual(run.call_count, 3)
             self.assertIn('b', run.call_args_list[1].args[0])
+
+class LogTests(unittest.TestCase):
+    def test_control(self):
+        import radiosync as rs
+        before = dict(station=0, delay=0, playing=False, volume=75)
+        after = dict(station=1, delay=100, playing=True, volume=60)
+        with self.assertLogs(rs.LOG, "INFO") as logs:
+            rs.log_control(before, after, "192.0.2.1")
+        self.assertIn("Cadena SER · Reproducir · Cambio de emisora · Retardo 0,0 s → 10,0 s · Volumen 60%", logs.output[0])
+        with self.assertNoLogs(rs.LOG, "INFO"):
+            rs.log_control(after, after, "192.0.2.1")
+
+    def test_http(self):
+        import radiosync as rs
+        from io import BytesIO
+        from unittest.mock import Mock
+        def request(path):
+            conn = Mock()
+            conn.makefile.return_value = BytesIO(f"GET {path} HTTP/1.0\r\n\r\n".encode())
+            rs.Handler(conn, ("192.0.2.1", 1234), None)
+            return conn.sendall.call_args_list[0].args[0]
+        with self.assertNoLogs(rs.LOG, "INFO"):
+            self.assertIn(b"200 OK", request("/state"))
+            self.assertIn(b"204 No Content", request("/favicon.ico"))
+        with self.assertLogs(rs.LOG, "WARNING") as logs:
+            request("/missing?secret=hidden")
+        self.assertEqual(len(logs.output), 1)
+        self.assertNotIn("hidden", logs.output[0])

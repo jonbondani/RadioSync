@@ -2,6 +2,7 @@
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import logging
 import os
 from pathlib import Path
 import subprocess
@@ -9,6 +10,8 @@ import sys
 import threading
 import time
 
+LOG = logging.getLogger("radiosync")
+NAMES = ("Onda Cero", "Cadena SER")
 SOURCES = [
     [os.environ["ONDA_URL"]] if os.getenv("ONDA_URL") else [
         "https://atres-live.ondacero.es/live/ondacero/bitrate_1.m3u8",
@@ -21,6 +24,24 @@ SIZE = 4800
 LOCK = threading.Lock()
 buffers = [deque(maxlen=3030) for _ in SOURCES]
 state = dict(station=0, delay=0, playing=False, volume=75, status="En pausa")
+
+
+def seconds(tenths):
+    return f"{tenths / 10:.1f} s".replace(".", ",")
+
+
+def log_control(before, data, client):
+    changes = []
+    if data["playing"] != before["playing"]:
+        changes.append("Reproducir" if data["playing"] else "Pausa")
+    if data["station"] != before["station"]:
+        changes.append("Cambio de emisora")
+    if data["delay"] != before["delay"]:
+        changes.append(f'Retardo {seconds(before["delay"])} → {seconds(data["delay"])}')
+    if data["volume"] != before["volume"]:
+        changes.append(f'Volumen {data["volume"]}%')
+    if changes:
+        LOG.info("Mando %s · %s · %s", client, NAMES[data["station"]], " · ".join(changes))
 
 
 def validate(data):
@@ -41,7 +62,7 @@ def decoder(url, check=False):
 
 def check_sources():
     failed = False
-    for name, urls in zip(("Onda Cero", "Cadena SER"), SOURCES):
+    for name, urls in zip(NAMES, SOURCES):
         for number, url in enumerate(urls, 1):
             print(f"{name} · fuente {number}", flush=True)
             try:
@@ -82,17 +103,22 @@ def receive(index):
                     with LOCK:
                         blocks += 1
                         buf.append((time.monotonic(), block))
+                    if blocks == 1:
+                        LOG.info("%s · Fuente %d · Recibiendo audio", NAMES[index], source + 1)
             finally:
                 proc.kill()
                 with LOCK:
                     buf.clear()
+        previous = source
         if blocks >= 100:
             failures = 0
         else:
             source = (source + 1) % len(urls)
         failures += 1
         wait = retry(failures, len(urls))
-        print(f"Emisora {index+1}: reintento en {wait} s, fuente {source+1}", flush=True)
+        LOG.warning("%s · Fuente %d · %s · Reintento en %d s con fuente %d",
+                    NAMES[index], previous + 1, "Señal perdida" if blocks else "Sin audio",
+                    wait, source + 1)
         time.sleep(wait)
 
 
@@ -117,6 +143,7 @@ def output():
         try:
             with subprocess.Popen(cmd, stdin=subprocess.PIPE, bufsize=0) as proc:
                 last = None
+                reported = None
                 while True:
                     with LOCK:
                         if not state["playing"]:
@@ -125,6 +152,8 @@ def output():
                         delay = state["delay"]
                         block, state["status"] = pick(buf, delay, time.monotonic())
                         volume = state["volume"]
+                        event = (state["station"], state["status"])
+                        available = max(0, min(3000, len(buf) - 4))
                         # Follow consecutive blocks despite minor input jitter.
                         if block is not None and last is not None:
                             stamp, previous_delay, previous_station = last
@@ -146,12 +175,28 @@ def output():
                         raw = array("h", (int(v * volume / 100) for v in samples)).tobytes()
                     while raw:
                         raw = raw[proc.stdin.write(raw):]
-        except OSError:
+                    if reported != event:
+                        LOG.info("%s · %s · Retardo %s · Búfer %s",
+                                 NAMES[event[0]], event[1], seconds(delay), seconds(available))
+                        reported = event
+        except OSError as exc:
+            LOG.error("Error de salida de audio · %s", exc)
             with LOCK:
                 state.update(playing=False, status="Revisar salida ALSA")
 
 
 class Handler(BaseHTTPRequestHandler):
+    def log_request(self, code="-", size="-"):
+        if isinstance(code, int) and code >= 400:
+            LOG.warning("HTTP %s · %s · %s", code, self.command, self.client_address[0])
+        else:
+            LOG.debug("HTTP %s · %s · %s", code, self.command, self.client_address[0])
+
+    def log_error(self, fmt, *args):
+        # send_error also calls log_request. Avoid duplicate logs and raw request data.
+        if not fmt.startswith("code "):
+            LOG.warning("Error HTTP · %s", self.client_address[0])
+
     def reply(self, body, mime="application/json"):
         self.send_response(200)
         self.send_header("Content-Type", mime)
@@ -162,7 +207,11 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
-        if self.path == "/":
+        if self.path == "/favicon.ico":
+            self.send_response(204)
+            self.end_headers()
+        elif self.path == "/":
+            LOG.info("Panel abierto · %s", self.client_address[0])
             self.reply(Path(__file__).with_name("index.html").read_bytes(), "text/html; charset=utf-8")
         elif self.path == "/state":
             with LOCK:
@@ -182,6 +231,7 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, TypeError, KeyError):
             return self.send_error(400)
         with LOCK:
+            log_control(state, data, self.client_address[0])
             state.update(data)
             if not data["playing"]:
                 state.update(status="En pausa")
@@ -195,7 +245,16 @@ if __name__ == "__main__":
     if not all(shutil.which(x) for x in ("ffmpeg", "aplay")):
         raise SystemExit("Instala ffmpeg y alsa-utils")
     server = ThreadingHTTPServer((os.getenv("BIND", "127.0.0.1"), 8787), Handler)
+    logging.basicConfig(level=logging.DEBUG if os.getenv("RADIOSYNC_DEBUG") == "1" else logging.INFO,
+                        format="%(asctime)s · %(levelname)s · %(message)s", datefmt="%H:%M:%S")
+    LOG.info("RadioSync · http://%s:%d · Salida configurada %s",
+             *server.server_address, os.getenv("PULSE_SINK") or os.getenv("AUDIO_DEVICE", "default"))
     for i in range(len(SOURCES)):
         threading.Thread(target=receive, args=(i,), daemon=True).start()
     threading.Thread(target=output, daemon=True).start()
-    server.serve_forever()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        LOG.info("RadioSync detenido")
+    finally:
+        server.server_close()

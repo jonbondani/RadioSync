@@ -38,3 +38,7 @@ El canal de TV identifica un perfil manualmente seleccionado. No se conecta a Ma
 ## Comprobar emisoras
 
 Ejecuta `python3 radiosync.py --check` para decodificar cinco segundos de cada emisora sin abrir puertos ni reproducir sonido. Se prueba una segunda dirección de Onda Cero si falla la primera. ONDA_URL sustituye ambas cuando se configura. El servidor espera hasta dos minutos entre rondas fallidas. Cambiar de fuente puede modificar la latencia y requerir otra calibración.
+
+## Registro de actividad
+
+El registro muestra la hora de la Raspberry, el destino configurado, la recepción de cada fuente, las órdenes que cambian el estado y las transiciones de reproducción. El retardo es el ajuste solicitado, no una medición de la latencia Bluetooth. El búfer indica audio acumulado. Las aperturas del panel y las órdenes incluyen la IP local del mando. Los errores HTTP siguen visibles. Para incluir también las consultas periódicas, arranca con `RADIOSYNC_DEBUG=1`.
