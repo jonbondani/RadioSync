@@ -5,7 +5,7 @@ Mando web local para retrasar el audio de Onda Cero o Cadena SER mientras ves f�
 ## Modo partido
 
 - **Reposo**. El panel sigue accesible. No se ejecutan los dos decodificadores. Seleccionar una emisora o ajustar el volumen no inicia descargas.
-- **Empezar partido** o ▶ inicia las dos fuentes y reproduce la elegida. Si el retardo supera el audio disponible, espera a que se llene el búfer o pulsa «Volver al directo». El mando recuerda ajustes manuales por canal y emisora en esa pestaña durante el partido.
+- **Empezar partido** o ▶ inicia las dos fuentes y reproduce la elegida. Si el retardo supera el audio disponible, espera a que se llene el búfer o pulsa «Volver al directo». La Raspberry recuerda los ajustes por canal y emisora durante el partido. «Guardar» los conserva tras reiniciar.
 - **Pausa** conserva los dos flujos y muestra una cuenta atrás de 15 minutos. Reanudar cancela el plazo. Cerrar el navegador no equivale a pausar.
 - **Terminar partido** pide confirmación y libera los dos búferes inmediatamente. La misma limpieza se realiza al expirar la pausa. Los perfiles guardados se conservan.
 
@@ -19,7 +19,7 @@ Selecciona canal y emisora. «Perfil auto.» recupera el retardo local al elegir
 
 ## Prueba en Raspberry Pi OS
 
-Antes de instalar comprueba memoria, temperatura, sistema operativo, dispositivo ALSA y disponibilidad de TCP 8787. Este proyecto no modifica DNS, Pi-hole ni los puertos 53, 80 o 443. No está probado en la placa. Usa solo una LAN privada de confianza, sin redirección de puertos. El mando HTTP carece de autenticación y controla una salida compartida.
+Antes de instalar comprueba memoria, temperatura, sistema operativo, dispositivo ALSA y disponibilidad de TCP 8787. Este proyecto no modifica DNS, Pi-hole ni los puertos 53, 80 o 443. La versión anterior se probó en una Pi 3 B. Valida esta actualización con tu salida de audio. Usa solo una LAN privada de confianza, sin redirección de puertos. El mando HTTP carece de autenticación y controla una salida compartida.
 
     python3 -m unittest -v
     aplay -L
@@ -34,15 +34,31 @@ AUDIO_DEVICE selecciona un dispositivo de aplay -L. Para un Echo Dot hace falta 
 
 ## Servicio opcional
 
-Solo tras validar el funcionamiento en primer plano, crea un usuario de sistema radiosync sin inicio de sesión y copia radiosync.py, echo_sink.py e index.html a /opt/radiosync con permisos de lectura. Copia radiosync.service a /etc/systemd/system y establece BIND y AUDIO_DEVICE en /etc/radiosync.env, una variable por línea. Ejecuta sudo systemctl daemon-reload y sudo systemctl start radiosync. Comprueba journalctl -u radiosync y el consumo de recursos antes de habilitar el arranque. Para detenerlo usa sudo systemctl disable --now radiosync.
+Solo tras validar el funcionamiento en primer plano, crea un usuario de sistema radiosync sin inicio de sesión y copia el proyecto completo a /opt/radiosync con permisos de lectura. Copia radiosync.service a /etc/systemd/system y establece BIND y AUDIO_DEVICE en /etc/radiosync.env, una variable por línea. Ejecuta sudo systemctl daemon-reload y sudo systemctl start radiosync. Comprueba journalctl -u radiosync y el consumo de recursos antes de habilitar el arranque. Para detenerlo usa sudo systemctl disable --now radiosync.
 
-## Alcance
+## Panel móvil
 
-El canal de TV identifica un perfil manualmente seleccionado. No se conecta a MaxPlayer ni solicita credenciales. Para enviar audio integrado al televisor hay que confirmar acceso autorizado a una fuente de vídeo compatible y validar la reproducción de audio alternativo. No hay multiplexación IPTV en esta versión.
+En el mando, pulsa el nombre del altavoz o abre Ajustes. Se enumeran dispositivos Bluetooth ya vinculados con perfil de recepción de audio y la dirección configurada en BT_MAC. «Audio activo» refleja la salida RUNNING de PipeWire, no el volumen físico. La lista se actualiza al entrar en Ajustes o al pulsar Actualizar. Volver a arrancar el servicio recupera la salida de BT_MAC. La selección de otro destino vale hasta el reinicio.
 
-## Mando y calibración en modo demo
+Los perfiles de canal y emisora se guardan bajo ~/.local/state/radiosync/profiles.json en la cuenta del servicio. Desde el Safari que utilizabas antes, pulsa Importar perfiles en Ajustes si aparece. Las entradas de la Pi tienen prioridad. Los controles se comparten entre móviles. El selector de canal solo identifica el perfil. Si han quedado ajustes temporales, pulsa Manual para recuperar los perfiles.
 
-<img src="docs/RadioSync.png" width="340" alt="Mando RadioSync"> <img src="docs/Calibracion.png" width="340" alt="Segundo paso de calibración">
+Actividad muestra en memoria hasta 100 eventos recientes. Para ver el registro completo usa journalctl --user -u radiosync -f -o cat. El panel identifica cada búfer con su tiempo disponible en segundos, hasta 300.
+
+En Safari usa Compartir → Añadir a pantalla de inicio. Activa Abrir como app web si se ofrece. El panel incluye manifiesto e icono. HTTP en la LAN no permite registrar el service worker. Si se sirve desde un origen seguro, este solo muestra un aviso cuando no hay red. Las órdenes y el estado requieren acceso a la Raspberry.
+
+## TV experimental y MaxPlayer
+
+El panel no modifica MaxPlayer ni lee sus claves. La prueba es un canal distinto, no una superposición sobre otro canal. La lista local funciona únicamente si el reproductor admite listas HTTP de la LAN y llega a la dirección de la Raspberry. No publiques esta dirección ni abras puertos del router.
+
+1. Ejecuta `python3 television.py` para comprobar localmente el multiplexor con dos segundos de señal sintética, sin conectar con un proveedor.
+2. En Ajustes selecciona TV y empieza un partido. Prueba la URL de la lista que muestra Ajustes, por ejemplo http://IP_DE_LA_PI:8787/radio.m3u, en el reproductor local. Como alternativa prueba /tv.ts en VLC. Si MaxPlayer solo importa desde la nube, no podrá acceder a una IP privada desde sus servidores.
+3. Por defecto verás barras de color con la narración seleccionada. Cambia de emisora y comprueba el sonido. Hay una sola conexión de vídeo, sin pista original. El mando ajusta el retardo de la radio. La TV puede añadir su propio búfer. La pausa mantiene el vídeo con audio silenciado hasta que expire, y Terminar cierra la emisión. Para recuperar el Echo Dot vuelve a seleccionarlo en Ajustes.
+4. Solo si tienes un enlace directo autorizado, sin DRM y compatible con MPEG-TS, puedes configurar RADIOSYNC_VIDEO_URL en ~/.config/radiosync.env y reiniciar la unidad. Protege ese archivo con permisos 600. El vídeo se copia sin recodificar. No uses credenciales de cuenta, listas completas ni enlaces sensibles. La URL de origen se pasa a FFmpeg como argumento visible localmente. Cualquier cliente de la red con acceso al servicio podría iniciar o ver la emisión. Mantén esto limitado a tu LAN de confianza.
+5. Con un partido real hay que comprobar latencia y deriva de los relojes de vídeo y radio. Los perfiles no cambian la fuente de vídeo. Volver a la prueba de barras requiere retirar RADIOSYNC_VIDEO_URL y reiniciar. Esta versión no puede adelantar una radio que llegue después de la imagen.
+
+## Mando anterior en modo demo
+
+<img src="docs/RadioSync.png" width="300" alt="Mando anterior"> <img src="docs/Calibracion.png" width="300" alt="Segundo paso de calibración">
 
 ## Comprobar emisoras
 
