@@ -2,6 +2,15 @@
 
 Mando web local para retrasar el audio de Onda Cero o Cadena SER mientras ves fútbol. Prototipo para Raspberry Pi OS con Python 3, FFmpeg y ALSA. El teléfono controla la salida de audio del servidor.
 
+## Modo partido
+
+- **Reposo**. El panel sigue accesible. No se ejecutan los dos decodificadores. Seleccionar una emisora o ajustar el volumen no inicia descargas.
+- **Empezar partido** o ▶ inicia las dos fuentes y reproduce la elegida. Si el retardo supera el audio disponible, espera a que se llene el búfer o pulsa «Volver al directo». El mando recuerda ajustes manuales por canal y emisora en esa pestaña durante el partido.
+- **Pausa** conserva los dos flujos y muestra una cuenta atrás de 15 minutos. Reanudar cancela el plazo. Cerrar el navegador no equivale a pausar.
+- **Terminar partido** pide confirmación y libera los dos búferes inmediatamente. La misma limpieza se realiza al expirar la pausa. Los perfiles guardados se conservan.
+
+Tras actualizar con git pull --ff-only, reinicia la unidad de usuario y recarga el panel. El servicio permanece activo en reposo. El modo demo independiente utiliza tonos y no controla los procesos de la Raspberry.
+
 ## Prueba sin hardware
 
 Abre index.html directamente en el navegador. En modo demo, pulsa «Volver al directo», «+1» y reproducir. Suenan dos tonos separados por un segundo. Cambiar el ajuste reinicia el par. Los perfiles iniciales de la demo son ficticios. La onda es ilustrativa.
@@ -19,7 +28,7 @@ Antes de instalar comprueba memoria, temperatura, sistema operativo, dispositivo
 
 Si faltan dependencias, los paquetes de Raspberry Pi OS son python3, ffmpeg y alsa-utils. Abre http://127.0.0.1:8787/ en el propio equipo o usa un túnel SSH. Para el móvil configura BIND con la IPv4 privada de la Pi y usa esa dirección en lugar de 127.0.0.1. La ruta /?demo permite probar tonos desde el navegador.
 
-Por defecto ambos flujos se descargan mientras el servicio sigue activo, incluso en pausa. El audio mono de 24 kHz ocupa unos 29 MB entre ambos búferes. Espera a que se acumule el retardo requerido. Pausar detiene la salida, al reanudar se mantiene el desfase respecto al directo. «Directo» conserva la latencia de transporte y reproducción. Los saltos pueden repetir u omitir audio. Al perder la conexión se vuelve a llenar el búfer.
+Los dos flujos se descargan durante el partido y hasta 15 minutos después de pausar. El audio mono de 24 kHz ocupa unos 29 MB entre ambos búferes. Espera a que se acumule el retardo requerido. Pausar detiene la salida, al reanudar se mantiene el desfase respecto al directo. «Directo» conserva la latencia de transporte y reproducción. Los saltos pueden repetir u omitir audio. Al perder la conexión se vuelve a llenar el búfer.
 
 AUDIO_DEVICE selecciona un dispositivo de aplay -L. Para un Echo Dot hace falta emparejarlo y disponer de una salida ALSA Bluetooth, por ejemplo BlueALSA. Comprueba primero la salida por cable. ONDA_URL y SER_URL permiten sustituir los enlaces de emisión si cambian. Las URLs iniciales requieren verificación en la red de destino.
 
@@ -47,4 +56,4 @@ El registro muestra la hora de la Raspberry, el destino configurado, la recepci�
 
 Usa solo una unidad. Con el repositorio en ~/RadioSync, instala systemd/user/radiosync.service en ~/.config/systemd/user/ y crea ~/.config/radiosync.env con BIND=IP_LOCAL y BT_MAC=MAC_DEL_ALTAVOZ en líneas distintas. Ejecuta systemctl --user daemon-reload y systemctl --user enable --now radiosync.service. Requiere pactl, bluetoothctl, PipeWire y WirePlumber en la sesión. Para iniciar los servicios de usuario al arrancar y mantenerlos tras cerrar sesión, usa sudo loginctl enable-linger "$USER". Esta opción afecta a todo el usuario. Comprueba el acceso Bluetooth tras cerrar sesión y al arrancar, pues depende de los permisos de la sesión de audio.
 
-Consulta journalctl --user -u radiosync.service -f. Al arrancar queda en pausa y recibe ambas emisoras. Solo intenta conectar el altavoz al solicitar reproducción. Al perder la salida busca de nuevo su nombre mediante la dirección Bluetooth. Pausar interrumpe los reintentos, sin desconectar el altavoz. Para desactivar RadioSync usa systemctl --user disable --now radiosync.service.
+Consulta journalctl --user -u radiosync.service -f. Al arrancar queda en reposo sin descargar audio. Solo intenta conectar el altavoz al solicitar reproducción. Al perder la salida busca de nuevo su nombre mediante la dirección Bluetooth. Pausar interrumpe los reintentos, sin desconectar el altavoz. Para desactivar RadioSync usa systemctl --user disable --now radiosync.service.

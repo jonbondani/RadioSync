@@ -89,3 +89,59 @@ class SpeakerTests(unittest.TestCase):
         with patch("echo_sink.find_sink", side_effect=[None, "speaker"]), patch("echo_sink.subprocess.run") as run:
             self.assertEqual(connect_sink("AA:BB:CC:DD:EE:FF", lambda: True), "speaker")
             self.assertEqual(run.call_args.args[0], ["bluetoothctl", "connect", "AA:BB:CC:DD:EE:FF"])
+
+
+class MatchTests(unittest.TestCase):
+    def setUp(self):
+        import radiosync as rs
+        self.rs = rs
+        self.original = rs.state.copy()
+        self.command = dict(station=0, delay=20, volume=75, playing=True)
+
+    def tearDown(self):
+        with self.rs.LOCK:
+            self.rs.finish("test")
+            self.rs.state.update(self.original)
+
+    def test_idle_changes_do_not_start(self):
+        with self.rs.LOCK:
+            self.rs.control(dict(self.command, playing=False))
+            self.assertEqual(self.rs.state['mode'], 'idle')
+            self.assertIsNone(self.rs.deadline)
+
+    def test_pause_resume_and_expire(self):
+        from unittest.mock import patch
+        rs = self.rs
+        pause = dict(self.command, playing=False)
+        with rs.LOCK, patch("radiosync.time.monotonic", return_value=20) as now:
+            rs.control(self.command)
+            rs.control(pause)
+            self.assertEqual(rs.deadline, 920)
+            now.return_value = 919
+            rs.control(dict(pause, volume=30))
+            rs.expire()
+            self.assertEqual(rs.state['mode'], 'paused')
+            self.assertEqual(rs.deadline, 920)
+            rs.control(self.command)
+            now.return_value = 930
+            rs.expire()
+            self.assertEqual(rs.state['mode'], 'match')
+            rs.control(pause)
+            now.return_value = 1830
+            rs.expire()
+            self.assertEqual(rs.state['mode'], 'idle')
+
+    def test_finish_stops_both(self):
+        from unittest.mock import Mock, patch
+        rs = self.rs
+        procs = {0: Mock(), 1: Mock()}
+        with rs.LOCK, patch.dict(rs.decoders, procs):
+            rs.control(self.command)
+            for buf in rs.buffers:
+                buf.append((1, b'block'))
+            rs.control({"action": "finish"})
+            for proc in procs.values():
+                proc.kill.assert_called_once()
+            self.assertFalse(any(rs.buffers))
+            self.assertFalse(rs.state["playing"])
+            self.assertEqual(rs.state["mode"], "idle")

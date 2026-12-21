@@ -14,6 +14,7 @@ const demo=location.protocol==='file:' || location.search==='?demo'
 const channels=['DAZN LaLiga','M+ LaLiga','Champions','La 1','Otro canal']
 const stations=['Onda Cero','Cadena SER']
 const mint='#58efba', ink='#0b1319', white='#f4f7fa',muted='#a3afbf', card='#161f29',edge='#2b3846'
+let mode="idle",remaining=0,manual={}
 let channel=0,station=0,playing=false,delay=demo?324:0,volume=75,screen='home',start=null,auto=true
 let status=demo?'Tonos de prueba':'Conectando…',available=[0,0],message='',profiles={},timer,ctx,gain,beat
 const key=()=>channel+'-'+station
@@ -30,7 +31,8 @@ const circle=(x,y,r,c)=>`<circle cx="${x}" cy="${y}" r="${r}" fill="${c}"/>`
 const btn=(id,label,art)=>`<g role="button" aria-label="${label}" tabindex="0" data-id="${id}">${art}</g>`
 const full=(id,y,label,primary=false)=>btn(id,label,box(20,y,368,52,primary?mint:card,15)+mid(y+32,label,16,primary?ink:white,700))
 function render(){
- let s=box(0,0,408,818,'#0d141c',0)
+ const height=demo||screen!=='home'?818:888
+ let s=box(0,0,408,height,'#0d141c',0)
  ;[10,22,32,18,10].forEach((h,i)=>s+=box(22+i*6,39-h/2,4,h,mint,2))
  s+=txt(63,47,'RadioSync',23,white,750)+box(290,24,98,29,'#202b36',14)+circle(306,38,3.5,demo?'#ffbf6b':mint)+txt(317,43,demo?'DEMO':'LOCAL',12,white,700)
  if(screen==='home'){
@@ -56,9 +58,13 @@ function render(){
  s+=btn('save','Guardar perfil',box(209,639,179,46)+txt(298,668,'Guardar perfil',14,white,600,'middle'))
  s+=box(20,702,368,76,'#1c2733',18)
  s+=btn('play',playing?'Pausar':'Reproducir',circle(57,740,23,mint)+(playing?box(50,731,5,18,ink,1)+box(59,731,5,18,ink,1):'<path d="M51 730L67 740L51 750Z" fill="#0b1319"/>'))
- s+=txt(93,737,demo?'Audio de prueba':'Audio de la Pi',15,white,700)+txt(93,757,demo?(playing?'Tonos activos':'En pausa'):status,12,muted)
+ s+=txt(93,737,demo?'Audio de prueba':mode==='idle'?'Modo partido':mode==='paused'?'Pausa · '+Math.floor(remaining/60)+':'+String(remaining%60).padStart(2,'0'):'Partido activo',15,white,700)+txt(93,757,demo?(playing?'Tonos activos':'En pausa'):status,12,muted)
  s+=btn('less','Bajar volumen',box(252,720,39,40,'#283746',12)+txt(271,747,'−',22,white,500,'middle'))+txt(312,745,volume+'%',12,white,600,'middle')+btn('more','Subir volumen',box(334,720,39,40,'#283746',12)+txt(353,747,'+',21,white,500,'middle'))
  s+=mid(802,message||(demo?'Demo local · Sin conexión a la Raspberry':'Audio acumulado · '+fmt(available[station])+' s'),12,message?mint:muted)
+ if(!demo){
+  if(mode==='idle')s+=full('play',818,'Empezar partido',true)
+  else s+=full('finish',818,'Terminar partido')
+ }
  }else if(screen==='channels'){
  s+=txt(23,118,'Canal de televisión',26,white,700)+txt(23,149,'Elige el perfil de retardo para esta emisión.',15,muted)
  channels.forEach((c,i)=>s+=btn('c'+i,c,box(20,185+i*77,368,65)+txt(40,225+i*77,c,18,i===channel?mint:white,650)+circle(355,217+i*77,7,i===channel?mint:edge)))
@@ -74,7 +80,7 @@ function render(){
  s+=mid(582,demo?'Demo · Puedes simular ambos momentos.':'El ajuste se suma al retardo actual.',14,muted)
  s+=full('mark',630,first?'Lo he oído':'Lo he visto',true)+full('back',696,'Cancelar')
  }
- return `<svg xmlns="http://www.w3.org/2000/svg" width="408" height="818" viewBox="0 0 408 818" style="height:auto;width:100%" font-family="Helvetica Neue,Arial,sans-serif">${s}</svg>`
+ return `<svg xmlns="http://www.w3.org/2000/svg" width="408" height="${height}" viewBox="0 0 408 ${height}" style="height:auto;width:100%" font-family="Helvetica Neue,Arial,sans-serif">${s}</svg>`
 }
 const panel=document.getElementById('panel')
 function draw(){
@@ -107,20 +113,27 @@ function testSound(){
  pulse();beat=setInterval(pulse,Math.max(5000,delay*100+1000))
 }
 let queue=Promise.resolve(),revision=0
-function remote(write){
+function remote(write,end=false){
  const id=++revision
- const body=JSON.stringify({station,delay,volume,playing})
+ const body=JSON.stringify(end?{action:'finish'}:{station,delay,volume,playing})
  queue=queue.then(async()=>{
   const r=await fetch('/state',write?{method:'POST',headers:{'Content-Type':'application/json'},body,signal:AbortSignal.timeout(4000)}:{signal:AbortSignal.timeout(4000)})
   if(!r.ok)throw Error()
   const data=await r.json()
   if(id!==revision)return
-  ;({station,delay,playing,volume,status,available}=data)
+  ;({station,delay,playing,volume,status,available,mode,remaining}=data)
+  if(mode==="idle")manual={}
   draw()
  }).catch(()=>{status='Sin conexión';draw()})
 }
 function act(id){
  let change=true
+ if(id==='finish'){
+  if(confirm('¿Terminar el partido y vaciar los dos búferes?')){
+   playing=false;remote(true,true)
+  }
+  return
+ }
  if(id==='channels'){screen='channels';change=false}
  else if(id==='sync'){screen='sync';start=null;change=false}
  else if(id==='back'){start=null;screen='home';change=false}
@@ -141,9 +154,10 @@ function act(id){
  }else if(id==='less'||id==='more')volume=Math.max(0,Math.min(100,volume+(id==='more'?5:-5)))
  else if(/^d-?\d+$/.test(id)){auto=false;delay=Math.max(0,Math.min(3000,delay+Number(id.slice(1))))}
  else if(/^[sc]\d$/.test(id)){
+  if(!auto)manual[key()]=delay
   if(id[0]==='s')station=Number(id[1]);else channel=Number(id[1])
   screen='home'
-  if(auto)delay=preset()
+  delay=auto?preset():(manual[key()]??preset())
  }else return
  if(change){if(demo)testSound();else remote(true)}
  draw()

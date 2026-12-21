@@ -3,6 +3,7 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import logging
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -23,7 +24,7 @@ SOURCES = [
 SIZE = 4800
 LOCK = threading.Lock()
 buffers = [deque(maxlen=3030) for _ in SOURCES]
-state = dict(station=0, delay=0, playing=False, volume=75, status="En pausa")
+state = dict(station=0, delay=0, playing=False, volume=75, status="En reposo", mode="idle")
 
 
 def seconds(tenths):
@@ -86,40 +87,109 @@ def retry(failures, count):
     return min(120, 5 * 2 ** min(5, failures // count - 1))
 
 
+# All transitions and decoder registration share LOCK. A generation prevents
+# a late read from an old match entering the next match's buffer.
+MATCH = threading.Condition(LOCK)
+PAUSE_SECONDS = 900
+deadline = None
+generation = 0
+decoders = {}
+
+
+def finish(reason):
+    global deadline, generation
+    deadline = None
+    generation += 1
+    state.update(playing=False, mode="idle", status="En reposo")
+    for proc in decoders.values():
+        proc.kill()
+    for buf in buffers:
+        buf.clear()
+    MATCH.notify_all()
+    LOG.info("Reposo · %s · Búferes vacíos", reason)
+
+
+def control(data):
+    global deadline
+    if data == {"action": "finish"}:
+        finish("Fin de partido")
+        return
+    if data["playing"] and not state["playing"]:
+        deadline = None
+        state.update(mode="match", status="Iniciando")
+        MATCH.notify_all()
+        LOG.info("Partido · Recepción de ambas emisoras")
+    elif not data["playing"] and state["playing"]:
+        deadline = time.monotonic() + PAUSE_SECONDS
+        state.update(mode="paused", status="En pausa")
+        LOG.info("Pausa · Reposo automático en 15 minutos")
+    state.update(data)
+
+
+def expire():
+    if deadline is not None and time.monotonic() >= deadline:
+        finish("15 minutos en pausa")
+
+
+class RadioServer(ThreadingHTTPServer):
+    def service_actions(self):
+        # Runs even with no browser connected.
+        with LOCK:
+            expire()
+
+
 def receive(index):
     buf = buffers[index]
     urls = SOURCES[index]
-    failures = 0
-    source = 0
+    failures = source = 0
+    session = None
     while True:
-        cmd = decoder(urls[source])
+        with MATCH:
+            MATCH.wait_for(lambda: state["mode"] != "idle")
+            if session != generation:
+                failures = source = 0
+                session = generation
+            cmd = decoder(urls[source])
         blocks = 0
-        with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
-            try:
-                while True:
-                    block = proc.stdout.read(SIZE)
-                    if len(block) != SIZE:
-                        break
+        try:
+            with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
+                try:
                     with LOCK:
-                        blocks += 1
-                        buf.append((time.monotonic(), block))
-                    if blocks == 1:
-                        LOG.info("%s · Fuente %d · Recibiendo audio", NAMES[index], source + 1)
-            finally:
-                proc.kill()
-                with LOCK:
-                    buf.clear()
-        previous = source
-        if blocks >= 100:
-            failures = 0
-        else:
-            source = (source + 1) % len(urls)
-        failures += 1
-        wait = retry(failures, len(urls))
-        LOG.warning("%s · Fuente %d · %s · Reintento en %d s con fuente %d",
-                    NAMES[index], previous + 1, "Señal perdida" if blocks else "Sin audio",
-                    wait, source + 1)
-        time.sleep(wait)
+                        if session != generation:
+                            continue
+                        decoders[index] = proc
+                    while True:
+                        block = proc.stdout.read(SIZE)
+                        if len(block) != SIZE:
+                            break
+                        with LOCK:
+                            if session != generation:
+                                break
+                            blocks += 1
+                            buf.append((time.monotonic(), block))
+                        if blocks == 1:
+                            LOG.info("%s · Fuente %d · Recibiendo audio", NAMES[index], source + 1)
+                finally:
+                    proc.kill()
+                    with LOCK:
+                        decoders.pop(index, None)
+                        buf.clear()
+        except OSError as exc:
+            LOG.error("%s · Error FFmpeg · %s", NAMES[index], exc)
+        with MATCH:
+            if generation != session:
+                continue
+            previous = source
+            if blocks >= 100:
+                failures = 0
+            else:
+                source = (source + 1) % len(urls)
+            failures += 1
+            wait = retry(failures, len(urls))
+            LOG.warning("%s · Fuente %d · %s · Reintento en %d s con fuente %d",
+                        NAMES[index], previous + 1, "Señal perdida" if blocks else "Sin audio",
+                        wait, source + 1)
+            MATCH.wait_for(lambda: generation != session, timeout=wait)
 
 
 def pick(buf, delay, now):
@@ -211,7 +281,8 @@ def output():
                 if not state["playing"]:
                     continue
                 if not address:
-                    state.update(playing=False, status="Revisar salida ALSA")
+                    finish("Revisar salida ALSA")
+                    state["status"] = "Revisar salida ALSA"
                     continue
                 state["status"] = "Reintento BT"
             LOG.warning("Se reintentará en 15 s si sigue activa la reproducción")
@@ -251,7 +322,8 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(Path(__file__).with_name("index.html").read_bytes(), "text/html; charset=utf-8")
         elif self.path == "/state":
             with LOCK:
-                data = dict(state, available=[max(0, min(3000, len(b)-4)) for b in buffers])
+                remaining = max(0, math.ceil(deadline - time.monotonic())) if deadline else 0
+                data = dict(state, remaining=remaining, available=[max(0, min(3000, len(b)-4)) for b in buffers])
             self.reply(json.dumps(data).encode())
         else:
             self.send_error(404)
@@ -263,14 +335,15 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length", "0"))
             if not 0 < length <= 512 or self.headers.get_content_type() != "application/json":
                 raise ValueError
-            data = validate(json.loads(self.rfile.read(length)))
+            data = json.loads(self.rfile.read(length))
+            if data != {"action": "finish"}:
+                validate(data)
         except (ValueError, TypeError, KeyError):
             return self.send_error(400)
         with LOCK:
-            log_control(state, data, self.client_address[0])
-            state.update(data)
-            if not data["playing"]:
-                state.update(status="En pausa")
+            if "action" not in data:
+                log_control(state, data, self.client_address[0])
+            control(data)
         self.do_GET()
 
 
@@ -280,7 +353,7 @@ if __name__ == "__main__":
         sys.exit(check_sources())
     if not all(shutil.which(x) for x in ("ffmpeg", "aplay")):
         raise SystemExit("Instala ffmpeg y alsa-utils")
-    server = ThreadingHTTPServer((os.getenv("BIND", "127.0.0.1"), 8787), Handler)
+    server = RadioServer((os.getenv("BIND", "127.0.0.1"), 8787), Handler)
     logging.basicConfig(level=logging.DEBUG if os.getenv("RADIOSYNC_DEBUG") == "1" else logging.INFO,
                         format="%(asctime)s · %(levelname)s · %(message)s", datefmt="%H:%M:%S")
     LOG.info("RadioSync · http://%s:%d · Salida configurada %s",
@@ -293,4 +366,6 @@ if __name__ == "__main__":
     except KeyboardInterrupt:
         LOG.info("RadioSync detenido")
     finally:
+        with LOCK:
+            finish("Servicio detenido")
         server.server_close()
